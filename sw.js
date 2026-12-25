@@ -1,4 +1,4 @@
-const V = 'hk-v1';
+const V = 'hk-v3';
 const SHELL = ['./', 'index.html', 'styles.css', 'manifest.webmanifest', 'icon.svg', 'js/app.js', 'js/split.js', 'js/store.js', 'js/sync.js', 'js/util.js', 'js/i18n.js', 'js/ocr.js', 'js/config.js'];
 
 self.addEventListener('install', (e) => {

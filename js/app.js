@@ -1,5 +1,5 @@
-import { state, save, onChange, newGroup, addMember, upsertExpense, deleteItem, addSettlement, runRecurring, touch, isValidGroup } from './store.js';
-import { syncEnabled, syncGroup, fetchRemote } from './sync.js';
+import { state, save, onChange, newGroup, addMember, upsertExpense, deleteItem, addSettlement, runRecurring, touch, isValidGroup, actorId, isAdmin, canManageExpense, canManageSettlement, canManageMember, canRecordPayment, forgetLocalGroup } from './store.js';
+import { syncEnabled, syncGroup, fetchRemote, deleteRemoteGroup, leaveRemoteGroup } from './sync.js';
 import { scanReceipt } from './ocr.js';
 import { t, lang, catName, CATS, CAT_ICON } from './i18n.js';
 import { computeShares, validateSplit, netBalances, simplify, pairwise, categoryTotals, monthTotals, paidAndOwed } from './split.js';
@@ -193,7 +193,7 @@ function txRow(g, x, mine) {
     const msg = t('remind_msg')(from?.name, fmt(x.amount, cur), g.name, myUpi ? 'UPI ' + myUpi : '');
     acts += `<a class="btn sm" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">${t('remind')}</a>`;
   }
-  acts += `<button class="btn sm" data-a="settle" data-f="${esc(x.from)}" data-to="${esc(x.to)}" data-v="${x.amount}">${t('mark_paid')}</button>`;
+  if (canRecordPayment(g, x.from, x.to)) acts += `<button class="btn sm" data-a="settle" data-f="${esc(x.from)}" data-to="${esc(x.to)}" data-v="${x.amount}">${t('mark_paid')}</button>`;
   return `<div class="card pad tx"><div class="between"><b>${label}</b><b>${fmt(x.amount, cur)}</b></div><div class="row wrap">${acts}</div></div>`;
 }
 
@@ -208,7 +208,7 @@ function balTab(g) {
   const pays = g.settlements
     .filter((s) => !s.del)
     .sort((a, b) => b.date.localeCompare(a.date) || (b.u || 0) - (a.u || 0))
-    .map((s) => `<div class="between mrow small"><span>${fmtDate(s.date, lang())} · ${esc(mname(g, s.from))} → ${esc(mname(g, s.to))}</span><span>${fmt(s.amount, g.currency)} <button class="link" data-a="delset" data-v="${s.id}">✕</button></span></div>`)
+    .map((s) => `<div class="between mrow small"><span>${fmtDate(s.date, lang())} · ${esc(mname(g, s.from))} → ${esc(mname(g, s.to))}</span><span>${fmt(s.amount, g.currency)} ${canManageSettlement(g, s) ? `<button class="link" data-a="delset" data-v="${s.id}">✕</button>` : ''}</span></div>`)
     .join('');
   return `<label class="switch"><input type="checkbox" data-b="simplify" ${ui.simplify ? 'checked' : ''}> ${t('simplify')}</label>
     <p class="muted small">${ui.simplify ? t('simplify_hint') : t('direct_hint')}</p>
@@ -243,19 +243,20 @@ function chartTab(g) {
 function memTab(g) {
   const net = netBalances(g);
   const rows = liveM(g)
-    .map((m) => `<div class="mrow"><div class="between">${'<span>' + avatar(g, m.id) + ' <b>' + esc(m.name) + '</b>' + (m.id === me(g) ? ' (' + t('you') + ')' : '') + '</span>'}${m.id !== me(g) && !(net[m.id] || 0) ? `<button class="link" data-a="rmmember" data-v="${m.id}">${t('remove')}</button>` : ''}</div>
-      <input class="upi" data-b="upi" data-id="${m.id}" placeholder="${t('upi_id')} (name@bank)" value="${esc(m.upi || '')}" ${g.currency === 'INR' ? '' : 'hidden'}></div>`)
+    .map((m) => `<div class="mrow"><div class="between">${'<span>' + avatar(g, m.id) + ' <b>' + esc(m.name) + '</b>' + (m.id === me(g) ? ' (' + t('you') + ')' : '') + (m.admin ? ' · Admin' : '') + '</span>'}${isAdmin(g) && m.id !== me(g) && !(net[m.id] || 0) ? `<button class="link" data-a="rmmember" data-v="${m.id}">${t('remove')}</button>` : ''}</div>
+      <input class="upi" data-b="upi" data-id="${m.id}" placeholder="${t('upi_id')} (name@bank)" value="${esc(m.upi || '')}" ${canManageMember(g, m) ? '' : 'readonly'} ${g.currency === 'INR' ? '' : 'hidden'}></div>`)
     .join('');
   const link = inviteLink(g);
   const last = state.lastSync[g.id];
   return `<div class="card pad">${rows}
-      <form data-form="addmember" class="row"><input name="name" required maxlength="40" placeholder="${t('add_member')}"><button class="btn">＋</button></form></div>
+      ${isAdmin(g) ? `<form data-form="addmember" class="row"><input name="name" required maxlength="40" placeholder="${t('add_member')}"><button class="btn">＋</button></form>` : ''}</div>
     <h3>${t('invite')}</h3>
     <div class="card pad">${syncEnabled() ? `<input readonly value="${esc(link)}">
       <div class="row"><button class="btn" data-a="copy" data-v="${esc(link)}">${t('copy_link')}</button><button class="btn primary" data-a="share">${t('share')}</button></div>
       <p class="muted small">${t('code')}: <b>${g.id}</b></p>
       <div class="row"><button class="btn" data-a="sync">${t('sync_now')}</button>${last ? `<span class="muted small">${t('synced')} ${new Date(last).toLocaleTimeString()}</span>` : ''}</div>` : `<p class="muted small">${t('sync_off')}</p>`}</div>
-    <div class="row"><button class="btn" data-a="csv">${t('export_csv')}</button><button class="btn danger" data-a="delgroup">${t('delete_group')}</button></div>`;
+    <div class="row"><button class="btn" data-a="csv">${t('export_csv')}</button>
+      <button class="btn danger" data-a="${isAdmin(g) ? 'deletecloud' : 'leavegroup'}">${isAdmin(g) ? t('delete_everywhere') : t('leave_group')}</button></div>`;
 }
 
 // ---------- expense form ----------
@@ -318,6 +319,17 @@ function hintText(g, d) {
 }
 
 function formView(g, eid) {
+  if (eid) {
+    const found = g.expenses.find((x) => x.id === eid && !x.del);
+    if (!found || !canManageExpense(g, found)) {
+      if (!found) return `<main class="card pad"><p class="empty">${t('empty_exp')}</p><a class="btn" href="#/g/${g.id}">←</a></main>`;
+      const shares = Object.entries(found.shares).map(([id, v]) => `${esc(mname(g, id))}: ${fmt(v, g.currency)}`).join(' · ');
+      return `<header class=\"top\"><a class=\"back\" href=\"#/g/${g.id}\">←</a><h1>${esc(found.desc)}</h1><div></div></header>
+        <main><div class=\"card pad\"><div class=\"between\"><b>${fmt(found.amount, g.currency)}</b><span>${fmtDate(found.date, lang())}</span></div>
+        <p class=\"muted\">${esc(mname(g, found.payer))} ${t('paid')}</p><p>${shares}</p>
+        <p class=\"muted small\">${t('only_owner_admin')}</p></div></main>`;
+    }
+  }
   if (!ui.draft || ui.draft.gid !== g.id || (eid && ui.draft.id !== eid)) {
     const e = eid ? g.expenses.find((x) => x.id === eid && !x.del) : null;
     ui.draft = { ...newDraft(g, e), gid: g.id };
@@ -405,6 +417,7 @@ document.addEventListener('click', async (ev) => {
       render();
       break;
     case 'delexp':
+      if (!canManageExpense(g, g.expenses.find((x) => x.id === v))) return toast(t('permission_denied'));
       if (confirm(t('del_confirm'))) {
         deleteItem(g, 'expenses', v);
         ui.draft = null;
@@ -412,12 +425,15 @@ document.addEventListener('click', async (ev) => {
       }
       break;
     case 'settle':
+      if (!canRecordPayment(g, el.dataset.f, el.dataset.to)) return toast(t('permission_denied'));
       if (confirm(`${mname(g, el.dataset.f)} → ${mname(g, el.dataset.to)}: ${fmt(+v, g.currency)}?`)) addSettlement(g, el.dataset.f, el.dataset.to, +v);
       break;
     case 'delset':
-      deleteItem(g, 'settlements', v);
+      if (canManageSettlement(g, g.settlements.find((x) => x.id === v))) deleteItem(g, 'settlements', v);
+      else toast(t('permission_denied'));
       break;
     case 'rmmember': {
+      if (!isAdmin(g)) return toast(t('permission_denied'));
       const m = M(g, v);
       m.del = true;
       m.u = Date.now();
@@ -441,8 +457,12 @@ document.addEventListener('click', async (ev) => {
     }
     case 'sync':
       try {
-        await syncGroup(g.id);
-        toast(t('synced'));
+        const result = await syncGroup(g.id);
+        if (result === 'deleted' || result === 'removed') {
+          forgetLocalGroup(g.id);
+          nav('');
+          toast(t(result === 'removed' ? 'removed_elsewhere' : 'group_deleted_elsewhere'));
+        } else toast(t('synced'));
       } catch {
         toast('Sync failed');
       }
@@ -450,12 +470,23 @@ document.addEventListener('click', async (ev) => {
     case 'csv':
       exportCsv(g);
       break;
-    case 'delgroup':
-      if (confirm(t('leave_confirm'))) {
-        delete state.groups[g.id];
-        delete state.me[g.id];
-        save();
+    case 'leavegroup': {
+      if (Object.values(netBalances(g)).some((n) => n !== 0) && netBalances(g)[me(g)] !== 0) return toast(t('settle_before_leave'));
+      if (!confirm(t('leave_group_confirm'))) break;
+      const ok = await leaveRemoteGroup(g.id).catch(() => false);
+      if (ok) {
+        forgetLocalGroup(g.id);
         nav('');
+      } else toast(t('offline_action'));
+      break;
+    }
+    case 'deletecloud':
+      if (!isAdmin(g) || !confirm(t('delete_everywhere_confirm'))) break;
+      if (await deleteRemoteGroup(g.id).catch(() => false)) {
+        forgetLocalGroup(g.id);
+        nav('');
+      } else {
+        toast(t('offline_action'));
       }
       break;
     case 'joinas':
@@ -487,6 +518,7 @@ function onBind(ev, isChange) {
   if (b === 'upi') {
     if (!isChange) return;
     const m = M(g, el.dataset.id);
+    if (!canManageMember(g, m)) return toast(t('permission_denied'));
     const val = el.value.trim();
     if (val && !validUpi(val)) {
       toast(t('err_upi'));
@@ -566,7 +598,8 @@ document.addEventListener('submit', async (ev) => {
       break;
     }
     case 'addmember':
-      addMember(g, String(fd.get('name')).trim());
+      if (isAdmin(g)) addMember(g, String(fd.get('name')).trim());
+      else toast(t('permission_denied'));
       break;
     case 'expense':
       saveExpense(g);
@@ -576,13 +609,14 @@ document.addEventListener('submit', async (ev) => {
 
 function saveExpense(g) {
   const d = ui.draft;
+  const old = g.expenses.find((x) => x.id === d.id);
+  if (old && !canManageExpense(g, old)) return toast(t('permission_denied'));
   if (!d.desc.trim()) return toast(t('err_desc'));
   const total = totalOf(d);
   const split = buildSplit(g, d);
   const err = validateSplit(total, split);
   if (err) return toast(t(err));
-  const e = { id: d.id, desc: d.desc.trim(), amount: total, payer: d.payer, date: d.date || today(), cat: d.cat, split, shares: computeShares(total, split), recur: d.recur || null, note: d.note.trim() };
-  const old = g.expenses.find((x) => x.id === e.id);
+  const e = { id: d.id, desc: d.desc.trim(), amount: total, payer: d.payer, date: d.date || today(), cat: d.cat, split, shares: computeShares(total, split), recur: d.recur || null, note: d.note.trim(), createdBy: old?.createdBy || actorId(g) };
   if (old?.from) e.from = old.from;
   upsertExpense(g, e);
   runRecurring(g);
@@ -628,7 +662,13 @@ async function autoSync() {
   if (!g || !syncEnabled()) return;
   const before = JSON.stringify(g);
   try {
-    await syncGroup(g.id);
+    const result = await syncGroup(g.id);
+    if (result === 'deleted' || result === 'removed') {
+      forgetLocalGroup(g.id);
+      nav('');
+      toast(t(result === 'removed' ? 'removed_elsewhere' : 'group_deleted_elsewhere'));
+      return;
+    }
   } catch {
     return;
   }

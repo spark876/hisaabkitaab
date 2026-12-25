@@ -4,7 +4,7 @@ import { today } from './util.js';
 
 const KEY = 'hk_state_v1';
 
-const blank = () => ({ profile: { name: '', lang: 'en' }, groups: {}, me: {}, lastSync: {} });
+const blank = () => ({ profile: { name: '', lang: 'en', secret: uid(24) }, groups: {}, me: {}, lastSync: {}, cloudGroups: {} });
 
 export let state = blank();
 try {
@@ -13,6 +13,9 @@ try {
 } catch {
   state = blank();
 }
+state.profile ||= {};
+state.profile.secret ||= uid(24);
+state.cloudGroups ||= {};
 
 const listeners = new Set();
 export const onChange = (fn) => listeners.add(fn);
@@ -39,7 +42,7 @@ export function newGroup(name, currency, memberNames, meName) {
     settlements: [],
     u: t,
   };
-  const me = { id: uid(6), name: meName, upi: '', u: t };
+  const me = { id: uid(6), name: meName, upi: '', admin: true, u: t };
   g.members.push(me);
   for (const n of memberNames) g.members.push({ id: uid(6), name: n, upi: '', u: t });
   state.groups[g.id] = g;
@@ -80,10 +83,30 @@ export function deleteItem(g, kind, id) {
 }
 
 export function addSettlement(g, from, to, amount) {
-  g.settlements.push({ id: uid(8), from, to, amount, date: today(), u: now() });
+  g.settlements.push({ id: uid(8), from, to, amount, date: today(), createdBy: state.me[g.id], u: now() });
   touch(g);
   save();
 }
+
+export function forgetLocalGroup(gid) {
+  delete state.groups[gid];
+  delete state.me[gid];
+  delete state.lastSync[gid];
+  delete state.cloudGroups[gid];
+  save();
+}
+
+const live = (items) => (items || []).filter((item) => !item.del);
+export const actorId = (g) => state.me[g.id];
+export const actorMember = (g) => live(g.members).find((m) => m.id === actorId(g));
+export const isAdmin = (g) => actorMember(g)?.admin === true;
+export const canManageExpense = (g, expense) =>
+  isAdmin(g) || (!!expense?.createdBy && expense.createdBy === actorId(g));
+export const canManageSettlement = (g, settlement) =>
+  isAdmin(g) || (!!settlement?.createdBy && settlement.createdBy === actorId(g));
+export const canManageMember = (g, member) => isAdmin(g) || member?.id === actorId(g);
+export const canRecordPayment = (g, from, to) =>
+  isAdmin(g) || from === actorId(g) || to === actorId(g);
 
 // Last-writer-wins merge per item id; deletes are tombstones.
 function mergeList(a = [], b = []) {
@@ -101,6 +124,8 @@ export function mergeGroups(local, remote) {
   return {
     ...newer,
     id: local.id,
+    expenseTombstoneFloor: Math.max(local.expenseTombstoneFloor || 0, remote.expenseTombstoneFloor || 0) || undefined,
+    settlementTombstoneFloor: Math.max(local.settlementTombstoneFloor || 0, remote.settlementTombstoneFloor || 0) || undefined,
     members: mergeList(local.members, remote.members),
     expenses: mergeList(local.expenses, remote.expenses),
     settlements: mergeList(local.settlements, remote.settlements),
