@@ -22,10 +22,14 @@ Works fully on one device with no setup.
 ## Enable free multi-device sync (optional, ₹0)
 1. Create a free project at supabase.com.
 2. SQL Editor → run `supabase/schema.sql`.
-3. Put Project URL and anon key in `js/config.js`.
+3. SQL Editor → run `supabase/permissions.sql` so only entry owners/admins can edit data.
+4. SQL Editor → run `supabase/maintenance.sql` for daily expiry/compaction.
+5. Put Project URL and anon key in `js/config.js`.
    (The anon key is meant to be public; the table is locked, access is only via the two RPCs and an unguessable 16-char group code.)
 
 Note: Supabase free projects pause after ~1 week of inactivity; just resume from the dashboard.
+
+Storage retention: admin deletion and last-member leave remove the cloud row immediately. Groups with no active members or no writes for 90 days are permanently deleted. Deleted expenses/payments are compacted after 30 days. Export CSV before permanent deletion.
 
 ## Deploy free
 Upload the folder to Cloudflare Pages, Netlify, Vercel or GitHub Pages (all free). Open the URL on a phone → "Install app" / "Add to Home Screen". A PWA needs no Play Store fee.
