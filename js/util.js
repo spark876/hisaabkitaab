@@ -10,7 +10,7 @@ export async function sha256Hex(value) {
 }
 
 export const esc = (s) =>
-  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 export const toPaise = (s) => {
   const v = parseFloat(String(s ?? '').replace(/,/g, ''));
@@ -36,6 +36,7 @@ export const today = () => {
 };
 
 export function fmtDate(s, lang) {
+  if (!s) return '';
   const [y, m, d] = s.split('-').map(Number);
   return new Date(y, m - 1, d).toLocaleDateString(lang === 'hi' ? 'hi-IN' : 'en-IN', {
     day: 'numeric',
@@ -44,13 +45,23 @@ export function fmtDate(s, lang) {
   });
 }
 
+export function fmtDateTime(ts, lang) {
+  if (!ts) return '';
+  return new Date(ts).toLocaleString(lang === 'hi' ? 'hi-IN' : 'en-IN', {
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 export const initials = (n) =>
-  String(n || '?')
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((w) => w[0]?.toUpperCase())
-    .join('');
+    String(n || '?')
+        .trim()
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((w) => w[0]?.toUpperCase())
+        .join('');
 
 export const colorFor = (id) => {
   let h = 0;
@@ -71,11 +82,10 @@ export function download(name, text, type = 'text/csv') {
 
 export const csvCell = (v) => {
   let s = String(v ?? '');
-  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; // neutralise spreadsheet formulas
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
   return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 };
 
-// UPI deep link; amount in paise
 export function upiLink({ pa, pn, am, tn }) {
   const q = new URLSearchParams({ pa, pn, am: (am / 100).toFixed(2), cu: 'INR', tn });
   return 'upi://pay?' + q.toString().replace(/\+/g, '%20');

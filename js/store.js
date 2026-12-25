@@ -1,10 +1,15 @@
-import { uid } from './util.js';
+import { uid, today } from './util.js';
 import { dueRecurring } from './split.js';
-import { today } from './util.js';
 
 const KEY = 'hk_state_v1';
 
-const blank = () => ({ profile: { name: '', lang: 'en', secret: uid(24) }, groups: {}, me: {}, lastSync: {}, cloudGroups: {} });
+const blank = () => ({
+  profile: { name: '', lang: 'en', secret: uid(24), upi: '', theme: 'system' },
+  groups: {},
+  me: {},
+  lastSync: {},
+  cloudGroups: {},
+});
 
 export let state = blank();
 try {
@@ -15,6 +20,8 @@ try {
 }
 state.profile ||= {};
 state.profile.secret ||= uid(24);
+state.profile.upi ||= '';
+state.profile.theme ||= 'system';
 state.cloudGroups ||= {};
 
 const listeners = new Set();
@@ -31,7 +38,7 @@ export function save(silent = false) {
 
 const now = () => Date.now();
 
-export function newGroup(name, currency, memberNames, meName) {
+export function newGroup(name, currency, memberNames, meName, opts = {}) {
   const t = now();
   const g = {
     id: uid(16),
@@ -42,13 +49,22 @@ export function newGroup(name, currency, memberNames, meName) {
     settlements: [],
     u: t,
   };
-  const me = { id: uid(6), name: meName, upi: '', admin: true, u: t };
+  if (opts.personal) g.personal = true;
+  const me = { id: uid(6), name: meName, upi: state.profile.upi || '', admin: true, u: t };
   g.members.push(me);
-  for (const n of memberNames) g.members.push({ id: uid(6), name: n, upi: '', u: t });
+  if (!opts.personal) {
+    for (const n of memberNames) g.members.push({ id: uid(6), name: n, upi: '', u: t });
+  }
   state.groups[g.id] = g;
   state.me[g.id] = me.id;
   save();
   return g;
+}
+
+export function ensurePersonalWallet(label, currency = 'INR') {
+  const existing = Object.values(state.groups).find((g) => g && g.personal);
+  if (existing) return existing;
+  return newGroup(label, currency, [], state.profile.name || 'Me', { personal: true });
 }
 
 export const touch = (g) => {
@@ -66,8 +82,13 @@ export function addMember(g, name) {
 export function upsertExpense(g, e) {
   e.u = now();
   const i = g.expenses.findIndex((x) => x.id === e.id);
-  if (i >= 0) g.expenses[i] = e;
-  else g.expenses.push(e);
+  if (i >= 0) {
+    e.edited = true;
+    e.by = state.me[g.id];
+    g.expenses[i] = e;
+  } else {
+    g.expenses.push(e);
+  }
   touch(g);
   save();
 }
@@ -76,14 +97,18 @@ export function deleteItem(g, kind, id) {
   const it = g[kind].find((x) => x.id === id);
   if (it) {
     it.del = true;
+    if (kind !== 'members') it.by = state.me[g.id];
     it.u = now();
     touch(g);
     save();
   }
 }
 
-export function addSettlement(g, from, to, amount) {
-  g.settlements.push({ id: uid(8), from, to, amount, date: today(), createdBy: state.me[g.id], u: now() });
+export function addSettlement(g, from, to, amount, date = today(), note = '') {
+  const cleanNote = String(note || '').trim().slice(0, 120);
+  const item = { id: uid(8), from, to, amount, date: date || today(), createdBy: state.me[g.id], u: now() };
+  if (cleanNote) item.note = cleanNote;
+  g.settlements.push(item);
   touch(g);
   save();
 }
@@ -101,14 +126,13 @@ export const actorId = (g) => state.me[g.id];
 export const actorMember = (g) => live(g.members).find((m) => m.id === actorId(g));
 export const isAdmin = (g) => actorMember(g)?.admin === true;
 export const canManageExpense = (g, expense) =>
-  isAdmin(g) || (!!expense?.createdBy && expense.createdBy === actorId(g));
+    isAdmin(g) || (!!expense?.createdBy && expense.createdBy === actorId(g));
 export const canManageSettlement = (g, settlement) =>
-  isAdmin(g) || (!!settlement?.createdBy && settlement.createdBy === actorId(g));
+    isAdmin(g) || (!!settlement?.createdBy && settlement.createdBy === actorId(g));
 export const canManageMember = (g, member) => isAdmin(g) || member?.id === actorId(g);
 export const canRecordPayment = (g, from, to) =>
-  isAdmin(g) || from === actorId(g) || to === actorId(g);
+    isAdmin(g) || from === actorId(g) || to === actorId(g);
 
-// Last-writer-wins merge per item id; deletes are tombstones.
 function mergeList(a = [], b = []) {
   const m = new Map();
   for (const x of [...a, ...b]) {
@@ -144,11 +168,11 @@ export function runRecurring(g) {
 
 export function isValidGroup(g) {
   return (
-    g &&
-    typeof g === 'object' &&
-    typeof g.name === 'string' &&
-    Array.isArray(g.members) &&
-    Array.isArray(g.expenses) &&
-    Array.isArray(g.settlements)
+      g &&
+      typeof g === 'object' &&
+      typeof g.name === 'string' &&
+      Array.isArray(g.members) &&
+      Array.isArray(g.expenses) &&
+      Array.isArray(g.settlements)
   );
 }

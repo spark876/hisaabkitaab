@@ -8,13 +8,28 @@ export function distribute(total, weights) {
   const out = raw.map(Math.floor);
   let rem = total - out.reduce((a, b) => a + b, 0);
   const order = raw
-    .map((r, i) => [r - Math.floor(r), i])
-    .sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+      .map((r, i) => [r - Math.floor(r), i])
+      .sort((a, b) => b[0] - a[0] || a[1] - b[1]);
   for (let k = 0; rem > 0; k = (k + 1) % order.length, rem--) out[order[k][1]]++;
   return out;
 }
 
-// split = {type, who:[ids] | exact:{id:paise} | pct:{id:n} | shr:{id:n} | items:[{name,price,who:[ids]}]}
+export function expensePayers(e) {
+  if (e.payers && typeof e.payers === 'object') {
+    const entries = Object.entries(e.payers).filter(([, v]) => v > 0);
+    if (entries.length) return Object.fromEntries(entries);
+  }
+  return e.payer ? { [e.payer]: e.amount } : {};
+}
+
+export function validatePayers(total, payersMap) {
+  if (!payersMap) return null;
+  const vals = Object.values(payersMap).filter((v) => v > 0);
+  if (!vals.length) return 'err_nobody';
+  const sum = vals.reduce((a, b) => a + b, 0);
+  return sum === total ? null : 'err_payers_sum';
+}
+
 export function computeShares(total, split) {
   const shares = {};
   const add = (id, v) => (shares[id] = (shares[id] || 0) + v);
@@ -42,7 +57,6 @@ export function computeShares(total, split) {
         distribute(it.price, it.who.map(() => 1)).forEach((v, i) => add(it.who[i], v));
       }
       if (extra !== 0) {
-        // tax/tip/discount spread in proportion to each person's item subtotal
         const ids = Object.keys(shares);
         const base = ids.map((id) => shares[id]);
         distribute(extra, base).forEach((v, i) => add(ids[i], v));
@@ -53,7 +67,6 @@ export function computeShares(total, split) {
   return shares;
 }
 
-// Returns an error key or null.
 export function validateSplit(total, split) {
   if (!(total > 0)) return 'err_amount';
   const sum = (o) => Object.values(o).reduce((a, b) => a + b, 0);
@@ -88,8 +101,8 @@ export function netBalances(group) {
   for (const m of live(group.members)) net[m.id] = 0;
   const bump = (id, v) => (net[id] = (net[id] || 0) + v);
   for (const e of live(group.expenses)) {
-    bump(e.payer, e.amount);
-    for (const [id, v] of Object.entries(e.shares)) bump(id, -v);
+    for (const [id, v] of Object.entries(expensePayers(e))) bump(id, v);
+    for (const [id, v] of Object.entries(e.shares || {})) bump(id, -v);
   }
   for (const s of live(group.settlements)) {
     bump(s.from, s.amount);
@@ -98,7 +111,6 @@ export function netBalances(group) {
   return net;
 }
 
-// Fewest-payments settlement from net balances.
 export function simplify(net) {
   const cred = [], debt = [];
   for (const [id, v] of Object.entries(net)) {
@@ -119,19 +131,39 @@ export function simplify(net) {
   return out;
 }
 
-// Who-owes-whom exactly as expenses happened (no re-routing), netted per pair.
+// Pairwise debts netted per pair; handles both single-payer and multi-payer expenses with exact paise conservation.
 export function pairwise(group) {
   const p = {};
-  // owe(debtor, creditor, v): debtor owes creditor v; key sign is relative to sorted order
   const owe = (debtor, creditor, v) => {
-    if (debtor === creditor) return;
+    if (debtor === creditor || v === 0) return;
     const k = debtor < creditor ? debtor + '|' + creditor : creditor + '|' + debtor;
     p[k] = (p[k] || 0) + (debtor < creditor ? v : -v);
   };
   for (const e of live(group.expenses)) {
-    for (const [id, v] of Object.entries(e.shares)) owe(id, e.payer, v);
+    const payers = expensePayers(e);
+    const pIds = Object.keys(payers);
+    if (pIds.length <= 1) {
+      const payer = pIds[0] || e.payer;
+      if (payer) {
+        for (const [id, v] of Object.entries(e.shares || {})) owe(id, payer, v);
+      }
+    } else {
+      const delta = {};
+      for (const [id, v] of Object.entries(payers)) delta[id] = (delta[id] || 0) + v;
+      for (const [id, v] of Object.entries(e.shares || {})) delta[id] = (delta[id] || 0) - v;
+      const creds = Object.entries(delta).filter(([, d]) => d > 0);
+      const debts = Object.entries(delta).filter(([, d]) => d < 0).map(([id, d]) => [id, -d]);
+      for (const [dId, dAmt] of debts) {
+        const alloc = distribute(dAmt, creds.map((c) => c[1]));
+        for (let i = 0; i < alloc.length; i++) {
+          if (alloc[i] > 0) {
+            owe(dId, creds[i][0], alloc[i]);
+            creds[i][1] -= alloc[i];
+          }
+        }
+      }
+    }
   }
-  // s.from paid s.to: reduces what from owes to
   for (const s of live(group.settlements)) owe(s.to, s.from, s.amount);
   const out = [];
   for (const [k, v] of Object.entries(p)) {
@@ -161,14 +193,12 @@ export function paidAndOwed(group) {
   const r = {};
   for (const m of live(group.members)) r[m.id] = { paid: 0, owed: 0 };
   for (const e of live(group.expenses)) {
-    (r[e.payer] ||= { paid: 0, owed: 0 }).paid += e.amount;
-    for (const [id, v] of Object.entries(e.shares)) (r[id] ||= { paid: 0, owed: 0 }).owed += v;
+    for (const [id, v] of Object.entries(expensePayers(e))) (r[id] ||= { paid: 0, owed: 0 }).paid += v;
+    for (const [id, v] of Object.entries(e.shares || {})) (r[id] ||= { paid: 0, owed: 0 }).owed += v;
   }
   return r;
 }
 
-// ---- recurring expenses ----
-// n-th occurrence after dateStr; monthly keeps the original day (clamped to month end).
 export function addPeriod(dateStr, freq, n = 1) {
   const [y, m, d] = dateStr.split('-').map(Number);
   if (freq === 'weekly') return new Date(Date.UTC(y, m - 1, d + 7 * n)).toISOString().slice(0, 10);
@@ -179,7 +209,6 @@ export function addPeriod(dateStr, freq, n = 1) {
   return new Date(Date.UTC(ny, nm, Math.min(d, last))).toISOString().slice(0, 10);
 }
 
-// Deterministic ids (tplId@date) so two devices never create duplicates.
 export function dueRecurring(group, todayStr, now) {
   const have = new Set((group.expenses || []).map((e) => e.id));
   const created = [];
@@ -190,7 +219,19 @@ export function dueRecurring(group, todayStr, now) {
       if (d > todayStr) break;
       const id = `${t.id}@${d}`;
       if (!have.has(id)) {
-        created.push({ ...t, id, date: d, recur: null, from: t.id, u: now });
+        const clone = {
+          ...t,
+          id,
+          date: d,
+          recur: null,
+          from: t.id,
+          shares: { ...t.shares },
+          u: now,
+        };
+        if (t.payers) clone.payers = { ...t.payers };
+        delete clone.edited;
+        delete clone.by;
+        created.push(clone);
         have.add(id);
       }
     }

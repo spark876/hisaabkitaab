@@ -1,5 +1,7 @@
-// Free, on-device receipt OCR (Tesseract.js from CDN, cached by the service worker after first use).
+// Free, on-device receipt OCR (Tesseract.js from CDN, cached by SW after first use)
+// Includes offscreen canvas downscaling + grayscale/contrast preprocessing for mobile photos.
 const CDN = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+const MAX_DIM = 1400;
 
 function loadScript() {
   if (window.Tesseract) return Promise.resolve();
@@ -12,9 +14,60 @@ function loadScript() {
   });
 }
 
+async function decodeImage(file) {
+  if (window.createImageBitmap) return createImageBitmap(file);
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      res(img);
+    };
+    img.onerror = (e) => {
+      URL.revokeObjectURL(url);
+      rej(e);
+    };
+    img.src = url;
+  });
+}
+
+async function preprocessReceipt(file) {
+  try {
+    const src = await decodeImage(file);
+    const sw = src.width || src.naturalWidth;
+    const sh = src.height || src.naturalHeight;
+    if (!sw || !sh) return file;
+    const scale = Math.min(1, MAX_DIM / Math.max(sw, sh));
+    const w = Math.max(1, Math.round(sw * scale));
+    const h = Math.max(1, Math.round(sh * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(src, 0, 0, w, h);
+    src.close?.();
+
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const d = imgData.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const lum = (77 * d[i] + 150 * d[i + 1] + 29 * d[i + 2]) >> 8;
+      // Mild contrast stretch around midpoint 140 for faded thermal paper
+      const c = Math.max(0, Math.min(255, ((lum - 140) * 1.35 + 140) | 0));
+      d[i] = d[i + 1] = d[i + 2] = c;
+    }
+    ctx.putImageData(imgData, 0, 0);
+
+    const blob = await new Promise((res) => canvas.toBlob(res, 'image/jpeg', 0.85));
+    canvas.width = canvas.height = 0;
+    return blob || file;
+  } catch {
+    return file;
+  }
+}
+
 export async function scanReceipt(file, onProgress) {
-  await loadScript();
-  const { data } = await window.Tesseract.recognize(file, 'eng', {
+  const [, prepared] = await Promise.all([loadScript(), preprocessReceipt(file)]);
+  const { data } = await window.Tesseract.recognize(prepared, 'eng', {
     logger: (m) => m.status === 'recognizing text' && onProgress && onProgress(m.progress),
   });
   return parseReceipt(data.text);
@@ -24,7 +77,6 @@ const SKIP = /\b(sub\s*-?total|total|tax|gst|cgst|sgst|igst|vat|change|cash|card
 const TOTAL = /\b(grand\s*total|net\s*(amount|payable)|total\s*(amount|payable|due)?|amount\s*(payable|due))\b/i;
 const PRICE = /^(.*?)[\s.:\-_]*(?:rs\.?|inr|₹)?\s*(\d{1,6}(?:[.,]\d{1,2})?)\s*$/i;
 
-// -> { items:[{name, price(paise)}], total(paise)|0 }
 export function parseReceipt(text) {
   const items = [];
   let total = 0;
